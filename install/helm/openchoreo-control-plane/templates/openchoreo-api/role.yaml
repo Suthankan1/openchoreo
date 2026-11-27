@@ -1,0 +1,19 @@
+{{- if .Values.openchoreoApi.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "openchoreo-control-plane.openchoreoApi.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "openchoreo-control-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api-server
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  resourceNames:
+  - git-webhook-secrets
+  verbs:
+  - get
+{{- end }}

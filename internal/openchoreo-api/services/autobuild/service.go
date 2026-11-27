@@ -17,8 +17,6 @@ import (
 const (
 	// webhookSecretName is the name of the Kubernetes Secret containing webhook secrets.
 	webhookSecretName = "git-webhook-secrets" // #nosec G101 -- This is a secret name, not a hardcoded credential
-	// webhookSecretNamespace is the namespace where the webhook secret is stored.
-	webhookSecretNamespace = "openchoreo-control-plane" // #nosec G101 -- This is a namespace name, not a credential
 )
 
 // WebhookProcessor handles the core webhook processing: finding affected components and
@@ -28,19 +26,21 @@ type WebhookProcessor interface {
 }
 
 type autobuildService struct {
-	k8sClient client.Client
-	processor WebhookProcessor
-	logger    *slog.Logger
+	k8sClient        client.Client
+	webhookNamespace string
+	processor        WebhookProcessor
+	logger           *slog.Logger
 }
 
 var _ Service = (*autobuildService)(nil)
 
 // NewService creates a new autobuild service.
-func NewService(k8sClient client.Client, processor WebhookProcessor, logger *slog.Logger) Service {
+func NewService(k8sClient client.Client, processor WebhookProcessor, webhookNamespace string, logger *slog.Logger) Service {
 	return &autobuildService{
-		k8sClient: k8sClient,
-		processor: processor,
-		logger:    logger,
+		k8sClient:        k8sClient,
+		webhookNamespace: webhookNamespace,
+		processor:        processor,
+		logger:           logger,
 	}
 }
 
@@ -83,13 +83,18 @@ func (s *autobuildService) ProcessWebhook(ctx context.Context, params *ProcessWe
 // closed when no secret is configured for the provider. Failures are logged here (using only
 // non-sensitive metadata) and reported to callers as ErrSecretNotConfigured.
 func (s *autobuildService) getWebhookSecret(ctx context.Context, secretKey string) (string, error) {
+	if s.webhookNamespace == "" {
+		s.logger.Error("Webhook Secret namespace is missing", "env", "POD_NAMESPACE")
+		return "", ErrSecretNotConfigured
+	}
+
 	secret := &corev1.Secret{}
 	if err := s.k8sClient.Get(ctx, client.ObjectKey{
 		Name:      webhookSecretName,
-		Namespace: webhookSecretNamespace,
+		Namespace: s.webhookNamespace,
 	}, secret); err != nil {
 		s.logger.Error("Failed to fetch webhook secret from Kubernetes",
-			"namespace", webhookSecretNamespace, "name", webhookSecretName, "error", err)
+			"namespace", s.webhookNamespace, "name", webhookSecretName, "error", err)
 		return "", ErrSecretNotConfigured
 	}
 
@@ -98,7 +103,7 @@ func (s *autobuildService) getWebhookSecret(ctx context.Context, secretKey strin
 		// The provider key name is intentionally not logged; the caller logs the provider
 		// for correlation, and CodeQL treats the secret-key identifier as sensitive.
 		s.logger.Error("Webhook secret key is missing or empty",
-			"namespace", webhookSecretNamespace, "name", webhookSecretName)
+			"namespace", s.webhookNamespace, "name", webhookSecretName)
 		return "", ErrSecretNotConfigured
 	}
 

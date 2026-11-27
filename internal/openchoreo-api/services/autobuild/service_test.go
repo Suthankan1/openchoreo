@@ -21,6 +21,8 @@ import (
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services/testutil"
 )
 
+const testWebhookNamespace = "openchoreo-control-plane"
+
 // hmacSignature returns the "sha256=<hex>" HMAC-SHA256 signature of payload under secret,
 // matching the format git providers send in their signature headers.
 func hmacSignature(secret string, payload []byte) string {
@@ -41,14 +43,14 @@ func (m *mockProcessor) ProcessWebhook(_ context.Context, _ git.Provider, _ []by
 
 func newService(t *testing.T, processor WebhookProcessor, objs ...client.Object) Service {
 	t.Helper()
-	return NewService(testutil.NewFakeClient(objs...), processor, testutil.TestLogger())
+	return NewService(testutil.NewFakeClient(objs...), processor, testWebhookNamespace, testutil.TestLogger())
 }
 
 func newWebhookSecret(key, value string) *corev1.Secret {
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      webhookSecretName,
-			Namespace: webhookSecretNamespace,
+			Name:      "git-webhook-secrets",
+			Namespace: testWebhookNamespace,
 		},
 		Data: map[string][]byte{
 			key: []byte(value),
@@ -59,8 +61,9 @@ func newWebhookSecret(key, value string) *corev1.Secret {
 func newAutobuildService(t *testing.T, objs ...client.Object) *autobuildService {
 	t.Helper()
 	return &autobuildService{
-		k8sClient: testutil.NewFakeClient(objs...),
-		logger:    testutil.TestLogger(),
+		k8sClient:        testutil.NewFakeClient(objs...),
+		webhookNamespace: testWebhookNamespace,
+		logger:           testutil.TestLogger(),
 	}
 }
 
@@ -178,6 +181,37 @@ func TestProcessWebhook(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to process webhook")
 	})
+}
+
+func TestProcessWebhookUsesConfiguredNamespace(t *testing.T) {
+	const namespace = "custom-control-plane"
+	const key = "bitbucket-secret"
+	defaultSecret := newWebhookSecret(key, "default-test-key")
+	customSecret := newWebhookSecret(key, "custom-test-key")
+	customSecret.Namespace = namespace
+
+	payload := []byte(`{"push":{}}`)
+	params := &ProcessWebhookParams{
+		ProviderType: git.ProviderBitbucket,
+		SecretKey:    key,
+		Payload:      payload,
+		Signature:    hmacSignature("custom-test-key", payload),
+	}
+	processor := &mockProcessor{components: []string{"comp-a"}}
+	svc := NewService(testutil.NewFakeClient(defaultSecret, customSecret), processor, namespace, testutil.TestLogger())
+	result, err := svc.ProcessWebhook(context.Background(), params)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"comp-a"}, result.AffectedComponents)
+
+	params.Signature = hmacSignature("default-test-key", payload)
+	_, err = svc.ProcessWebhook(context.Background(), params)
+	require.ErrorIs(t, err, ErrInvalidSignature)
+
+	for _, ns := range []string{namespace, ""} {
+		svc := NewService(testutil.NewFakeClient(defaultSecret), processor, ns, testutil.TestLogger())
+		_, err := svc.ProcessWebhook(context.Background(), params)
+		require.ErrorIs(t, err, ErrSecretNotConfigured)
+	}
 }
 
 func TestGetWebhookSecret(t *testing.T) {
